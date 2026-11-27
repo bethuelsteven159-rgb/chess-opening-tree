@@ -1,11 +1,11 @@
 {
-  "name": "GM Opening Tree",
-  "short_name": "OpeningTree",
+  "name": "MoveCraft",
+  "short_name": "MoveCraft",
   "start_url": "index.html",
   "display": "standalone",
-  "background_color": "#08111d",
-  "theme_color": "#08111d",
-  "description": "A private chess brain workspace with opening editing, game analysis, position vault, training, repair loops, goals, reminders, books, and support cards.",
+  "background_color": "#0c1017",
+  "theme_color": "#0c1017",
+  "description": "Minimalist board-first chess repertoire and training studio for phone and PC.",
   "icons": [
     {
       "src": "assets/icon.svg",
@@ -15,52 +15,31 @@
   ],
   "shortcuts": [
     {
-      "name": "Dashboard",
-      "short_name": "Dashboard",
-      "description": "Open the study dashboard.",
-      "url": "index.html",
+      "name": "Build Repertoire",
+      "short_name": "Build",
+      "description": "Notate openings by moving pieces on the board.",
+      "url": "index.html#build",
       "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
     },
     {
-      "name": "Move Editor",
-      "short_name": "Editor",
-      "description": "Open the live board and move editor workspace.",
-      "url": "editor.html",
+      "name": "Train",
+      "short_name": "Train",
+      "description": "Drill due lines, positions, and repairs.",
+      "url": "index.html#train",
       "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
     },
     {
-      "name": "Training Mode",
-      "short_name": "Training",
-      "description": "Launch the sequential board trainer.",
-      "url": "training.html",
-      "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    },
-    {
-      "name": "Game Analysis Studio",
+      "name": "Games & Positions",
       "short_name": "Games",
-      "description": "Import a PGN, replay your games, and extract lessons.",
-      "url": "games.html",
+      "description": "Replay games and browse your saved positions.",
+      "url": "index.html#games",
       "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
     },
     {
-      "name": "Position Vault",
-      "short_name": "Positions",
-      "description": "Review the saved positions extracted from your study work.",
-      "url": "positions.html",
-      "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    },
-    {
-      "name": "Repair Loop",
-      "short_name": "Repair",
-      "description": "Review and update your mistake-to-lesson repair queue.",
-      "url": "repair.html",
-      "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
-    },
-    {
-      "name": "Support Hub",
-      "short_name": "Support",
-      "description": "Open goals, reminders, books, and support cards.",
-      "url": "support.html",
+      "name": "Me",
+      "short_name": "Me",
+      "description": "Open goals, reminders, books, and study cards.",
+      "url": "index.html#me",
       "icons": [{ "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
     }
   ]

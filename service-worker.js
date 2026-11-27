@@ -1,4 +1,5 @@
-const CACHE_NAME = "gm-opening-tree-v14";
+const CACHE_NAME = "movecraft-v15";
+
 const PIECE_ASSETS = [
   "assets/pieces/classic/wK.svg",
   "assets/pieces/classic/wQ.svg",
@@ -26,55 +27,38 @@ const PIECE_ASSETS = [
   "assets/pieces/high-contrast/bP.svg"
 ];
 
-const SCRIPT_ASSETS = [
+const APP_ASSETS = [
+  "./",
+  "index.html",
+  "login.html",
+  "studio.css",
+  "manifest.json",
+  "vendor/supabase-js.min.js",
+  "vendor/chess.min.js",
+  "assets/icon.svg",
   "js/config.js",
   "js/config/supabase.js",
   "js/db.js",
   "js/board-tools.js",
   "js/board-appearance.js",
+  "js/sound.js",
+  "js/interactive-board.js",
   "js/review-utils.js",
-  "js/game-analysis-utils.js",
-  "js/navigation-state.js",
   "js/chess-brain-utils.js",
-  "js/support-utils.js",
-  "js/ui-shell.js",
-  "js/notifications.js",
   "js/notification-utils.js",
-  "js/app.js",
-  "js/dashboard.js",
-  "js/games.js",
-  "js/positions.js",
-  "js/training.js",
-  "js/repair.js",
-  "js/support.js",
+  "js/studio.js",
+  "js/studio-train.js",
+  "js/studio-games.js",
+  "js/studio-me.js",
   "js/auth/login.js",
   "js/auth/user-workspace.js",
-  "js/auth/only-me-guard.js"
-];
-
-const ASSETS = [
-  "./",
-  "index.html",
-  "editor.html",
-  "games.html",
-  "positions.html",
-  "training.html",
-  "repair.html",
-  "support.html",
-  "random.html",
-  "login.html",
-  "styles.css",
-  "manifest.json",
-  "vendor/supabase-js.min.js",
-  "vendor/chess.min.js",
-  "assets/icon.svg",
-  ...SCRIPT_ASSETS,
+  "js/auth/only-me-guard.js",
   ...PIECE_ASSETS
 ];
 
 self.addEventListener("install", event => {
   self.skipWaiting();
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)));
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_ASSETS)));
 });
 
 self.addEventListener("activate", event => {
@@ -87,5 +71,27 @@ self.addEventListener("activate", event => {
 });
 
 self.addEventListener("fetch", event => {
+  if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Network-first for HTML/JS/CSS so updates arrive immediately while offline still works seamlessly.
+  const isCodeOrDoc =
+    event.request.mode === "navigate" ||
+    /\.(html|js|css|json)$/i.test(url.pathname);
+
+  if (isCodeOrDoc) {
+    event.respondWith(
+      fetch(event.request)
+        .then(response => {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone)).catch(() => {});
+          return response;
+        })
+        .catch(() => caches.match(event.request).then(cached => cached || caches.match("index.html")))
+    );
+    return;
+  }
+
   event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
 });

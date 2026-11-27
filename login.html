@@ -2,78 +2,39 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GM Opening Tree - Login</title>
-  <meta name="theme-color" content="#08111d" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>MoveCraft — Sign In</title>
+  <meta name="description" content="Sign in to MoveCraft, your private board-first chess repertoire and training studio." />
+  <meta name="theme-color" content="#0c1017" />
   <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <script>
-    document.documentElement.dataset.theme = localStorage.getItem("gm_opening_tree_theme_v1") || "dark";
+    document.documentElement.dataset.theme = localStorage.getItem("gm_opening_tree_theme_v1") === "light" ? "light" : "dark";
   </script>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="studio.css" />
   <script src="vendor/supabase-js.min.js"></script>
 </head>
-<body class="auth-page">
-  <div class="texture-grid"></div>
-  <div class="bg-orb orb-a"></div>
-  <div class="bg-orb orb-b"></div>
+<body class="mc-auth-body">
+  <main class="mc-auth-card">
+    <div style="width:52px;height:52px;border-radius:16px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:28px" aria-hidden="true">&#9822;</div>
 
-  <main class="page-shell auth-shell">
-    <section class="panel auth-panel">
-      <div class="topbar auth-topbar">
-        <div class="brand">
-          <span class="logo">♟</span>
-          <div>
-            <h1>GM Opening Tree</h1>
-            <p>Build. Train. Repair.</p>
-          </div>
-        </div>
+    <div>
+      <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.02em">MoveCraft</h1>
+      <p style="margin:6px 0 0;color:var(--muted);font-size:14px">Less typing. Less scrolling. More chess.</p>
+    </div>
 
-        <div class="nav-actions">
-          <button id="themeToggleBtn" class="button button-secondary button-tiny" type="button">Light mode</button>
-          <button id="logoutBtn" class="button button-secondary button-tiny" type="button">Logout</button>
-        </div>
-      </div>
+    <button id="googleLoginBtn" class="mc-btn is-primary" style="width:100%;height:46px;font-size:15px;margin-top:6px" type="button">
+      Continue with Google
+    </button>
 
-      <div class="auth-grid">
-        <div class="auth-copy">
-          <p class="eyebrow">Private study system</p>
-          <h2>Turn your opening prep into a repeatable study loop.</h2>
-          <p>
-            The sequential board trainer drills recall from positions, preferred moves lock in your repertoire choices,
-            and the repair journal converts every painful loss into a concrete fix.
-          </p>
+    <p id="loginStatus" style="margin:0;font-size:12.5px;color:var(--muted)">
+      Your repertoire, games, and notes sync privately to your account.
+    </p>
 
-          <div class="feature-list">
-            <article class="feature-pill">
-              <strong>Preferred lines</strong>
-              <span>Tell the trainer which branch belongs to your repertoire.</span>
-            </article>
-            <article class="feature-pill">
-              <strong>Board-first recall</strong>
-              <span>Answer from the position instead of reading a move list.</span>
-            </article>
-            <article class="feature-pill">
-              <strong>Repair loops</strong>
-              <span>Capture mistake, lesson, and repair until the weakness is solved.</span>
-            </article>
-          </div>
-        </div>
-
-        <div class="auth-card">
-          <p class="eyebrow">Your study workspace</p>
-          <h3>Continue with Google</h3>
-          <p class="muted">
-            Sign in with your Google account to create or open your own private workspace. Your repertoire, games, notes, and progress stay separate from other players.
-          </p>
-
-          <button id="googleLoginBtn" class="button button-primary auth-button" type="button">Continue with Google</button>
-          <p id="loginStatus" class="panel-note">New here? Your first sign-in creates your personal workspace.</p>
-        </div>
-      </div>
-    </section>
+    <button id="themeToggleBtn" class="mc-btn is-small" type="button" style="margin-top:4px">Switch theme</button>
   </main>
 
   <script type="module" src="./js/auth/login.js"></script>

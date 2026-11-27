@@ -1438,6 +1438,22 @@ async function loadRepairAttemptsFromRemote(client, table) {
   return (data || []).map(normalizeRepairAttempt);
 }
 
+function groupNodesByDepth(orderedNodes) {
+  const depthById = new Map();
+  const layers = [];
+
+  for (const node of orderedNodes) {
+    const depth = node.parent_id && depthById.has(node.parent_id)
+      ? depthById.get(node.parent_id) + 1
+      : 0;
+    depthById.set(node.id, depth);
+    if (!layers[depth]) layers[depth] = [];
+    layers[depth].push(node);
+  }
+
+  return layers.filter(Boolean);
+}
+
 async function syncNodesToRemote(client, table, clean, options = {}) {
   const { allowEmpty = false } = options;
   const support = await openingNodeSupport(client, table);
@@ -1448,10 +1464,12 @@ async function syncNodesToRemote(client, table, clean, options = {}) {
   }
 
   const orderedNodes = topologicallySortNodes(clean);
+  const remoteSerialized = new Map(remoteNodes.map(node => [node.id, JSON.stringify(node)]));
+  const changedNodes = orderedNodes.filter(node => remoteSerialized.get(node.id) !== JSON.stringify(node));
 
-  for (const node of orderedNodes) {
-    const row = stripUnsupportedNodeFields(node, support);
-    const { error } = await client.from(table).upsert({ ...row, user_id: requireWorkspaceUserId() }, { onConflict: "id" });
+  for (const layer of groupNodesByDepth(changedNodes)) {
+    const payload = layer.map(node => ({ ...stripUnsupportedNodeFields(node, support), user_id: requireWorkspaceUserId() }));
+    const { error } = await client.from(table).upsert(payload, { onConflict: "id" });
 
     if (error) {
       console.error("Supabase upsert failed:", error);
@@ -1462,8 +1480,8 @@ async function syncNodesToRemote(client, table, clean, options = {}) {
   const keepIds = new Set(clean.map(node => node.id));
   const deleteRoots = deleteRootsForRemovedNodes(remoteNodes, keepIds);
 
-  for (const id of deleteRoots) {
-    const { error } = await client.from(table).delete().eq("user_id", requireWorkspaceUserId()).eq("id", id);
+  if (deleteRoots.length) {
+    const { error } = await client.from(table).delete().eq("user_id", requireWorkspaceUserId()).in("id", deleteRoots);
 
     if (error) {
       console.error("Supabase delete failed:", error);
@@ -1482,8 +1500,12 @@ async function syncRepairItemsToRemote(client, table, clean, options = {}) {
 
   ensureUniqueIds(clean, "repair list");
 
-  for (const item of clean) {
-    const { error } = await client.from(table).upsert({ ...item, user_id: requireWorkspaceUserId() }, { onConflict: "id" });
+  const remoteSerialized = new Map(remoteItems.map(item => [item.id, JSON.stringify(item)]));
+  const changedItems = clean.filter(item => remoteSerialized.get(item.id) !== JSON.stringify(item));
+
+  if (changedItems.length) {
+    const payload = changedItems.map(item => ({ ...item, user_id: requireWorkspaceUserId() }));
+    const { error } = await client.from(table).upsert(payload, { onConflict: "id" });
 
     if (error) {
       console.error("Supabase repair upsert failed:", error);
@@ -1516,8 +1538,12 @@ async function syncFlatRowsToRemote(client, table, clean, label, remoteLoader, o
 
   ensureUniqueIds(clean, label);
 
-  for (const item of clean) {
-    const { error } = await client.from(table).upsert({ ...item, user_id: requireWorkspaceUserId() }, { onConflict: "id" });
+  const remoteSerialized = new Map(remoteItems.map(item => [item.id, JSON.stringify(item)]));
+  const changedItems = clean.filter(item => remoteSerialized.get(item.id) !== JSON.stringify(item));
+
+  if (changedItems.length) {
+    const payload = changedItems.map(item => ({ ...item, user_id: requireWorkspaceUserId() }));
+    const { error } = await client.from(table).upsert(payload, { onConflict: "id" });
 
     if (error) {
       console.error(`Supabase ${label} upsert failed:`, error);
