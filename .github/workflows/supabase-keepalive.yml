@@ -1,0 +1,27 @@
+# Supabase pauses Free Plan projects after 7 days without database activity.
+# This workflow sends a tiny read query every 3 days so the project stays awake.
+# It uses the public anon key that already ships in js/config.js (never the service_role key).
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: "17 6 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ping Supabase database
+        run: |
+          URL=$(grep -oE 'https://[a-z0-9]+\.supabase\.co' js/config.js | head -1)
+          KEY=$(grep -oE 'eyJ[A-Za-z0-9._-]+' js/config.js | head -1)
+          STATUS=$(curl -s -o /tmp/body.txt -w "%{http_code}" \
+            "$URL/rest/v1/opening_nodes?select=id&limit=1" \
+            -H "apikey: $KEY" -H "Authorization: Bearer $KEY")
+          echo "Supabase responded with HTTP $STATUS"
+          cat /tmp/body.txt; echo
+          # 200 = awake. Anything else usually means the project is paused and must be resumed in the dashboard.
+          test "$STATUS" = "200"
