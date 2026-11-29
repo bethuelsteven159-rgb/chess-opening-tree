@@ -77,7 +77,11 @@
         </div>
 
         <div class="mc-top-actions">
-          <button id="syncStatusBtn" class="mc-sync-pill" type="button" title="Cloud sync status">
+          <button id="evalToggleBtn" class="mc-eval-pill" type="button" title="Toggle Stockfish 18 Eval Bar (V)">
+            <span class="mc-eval-bolt" aria-hidden="true">&#9889;</span>
+            <span id="evalToggleText">Eval</span>
+          </button>
+          <button id="syncStatusBtn" class="mc-sync-pill" type="button" title="Cloud &amp; offline sync settings">
             <span class="mc-sync-dot"></span>
             <span id="syncStatusText">Synced</span>
           </button>
@@ -100,8 +104,15 @@
         <section id="viewBuild" class="mc-view is-active" aria-label="Build repertoire">
           <div class="mc-studio-split">
             <div class="mc-board-col">
-              <div class="mc-board-frame">
-                <div id="buildBoard" aria-label="Interactive repertoire board"></div>
+              <div id="buildBoardStage" class="mc-board-stage">
+                <div id="buildEvalBar" class="mc-eval-bar" hidden role="meter" aria-label="Stockfish evaluation">
+                  <div class="mc-eval-fill"></div>
+                  <span class="mc-eval-mid"></span>
+                  <span class="mc-eval-score">0.0</span>
+                </div>
+                <div class="mc-board-frame">
+                  <div id="buildBoard" aria-label="Interactive repertoire board"></div>
+                </div>
               </div>
               <div class="mc-transport" role="group" aria-label="Move controls">
                 <button id="btnBuildStart" class="mc-tbtn" type="button" title="Start position (Home)">&#9198;<span>Start</span></button>
@@ -113,6 +124,14 @@
             </div>
 
             <div class="mc-side-col">
+              <!-- Live / Cached Engine Readout -->
+              <div id="buildEngineBar" class="mc-engine-bar" hidden aria-live="off">
+                <span id="buildEngineScore" class="mc-engine-score">0.00</span>
+                <button id="buildEngineDepthBtn" class="mc-engine-depth" type="button" title="Engine depth &amp; Advanced Settings">SF18</button>
+                <span id="buildEnginePv" class="mc-engine-pv">Calculating...</span>
+                <button id="buildPlayBestBtn" class="mc-engine-play" type="button" hidden title="Play engine's top move">+ Play</button>
+              </div>
+
               <!-- Move Strip -->
               <div id="buildMoveStrip" class="mc-strip" aria-label="Current line moves"></div>
 
@@ -143,6 +162,7 @@
                 <span><kbd class="mc-kbd">&#9003;</kbd> delete</span>
                 <span><kbd class="mc-kbd">E</kbd> explain</span>
                 <span><kbd class="mc-kbd">S</kbd> star</span>
+                <span><kbd class="mc-kbd">V</kbd> eval</span>
                 <span><kbd class="mc-kbd">F</kbd> flip</span>
                 <span><kbd class="mc-kbd">T</kbd> train</span>
               </div>
@@ -154,8 +174,15 @@
         <section id="viewTrain" class="mc-view" aria-label="Train repertoire and positions">
           <div class="mc-studio-split">
             <div class="mc-board-col">
-              <div id="trainBoardWrap" class="mc-board-frame">
-                <div id="trainBoard" aria-label="Interactive training board"></div>
+              <div id="trainBoardStage" class="mc-board-stage">
+                <div id="trainEvalBar" class="mc-eval-bar" hidden role="meter" aria-label="Post-drill Stockfish evaluation">
+                  <div class="mc-eval-fill"></div>
+                  <span class="mc-eval-mid"></span>
+                  <span class="mc-eval-score">0.0</span>
+                </div>
+                <div id="trainBoardWrap" class="mc-board-frame">
+                  <div id="trainBoard" aria-label="Interactive training board"></div>
+                </div>
               </div>
               <div class="mc-transport" role="group" aria-label="Training controls">
                 <button id="btnTrainHint" class="mc-tbtn" type="button">&#128161;<span>Hint</span></button>
@@ -222,8 +249,15 @@
         <section id="viewGames" class="mc-view" aria-label="Games and saved positions">
           <div class="mc-studio-split" id="gamesBoardSplit">
             <div class="mc-board-col">
-              <div class="mc-board-frame">
-                <div id="gamesBoard" aria-label="Game replay board"></div>
+              <div id="gamesBoardStage" class="mc-board-stage">
+                <div id="gamesEvalBar" class="mc-eval-bar" hidden role="meter" aria-label="Game Stockfish evaluation">
+                  <div class="mc-eval-fill"></div>
+                  <span class="mc-eval-mid"></span>
+                  <span class="mc-eval-score">0.0</span>
+                </div>
+                <div class="mc-board-frame">
+                  <div id="gamesBoard" aria-label="Game replay board"></div>
+                </div>
               </div>
               <div class="mc-transport" role="group" aria-label="Game replay controls">
                 <button id="btnGameStart" class="mc-tbtn" type="button">&#9198;<span>Start</span></button>
@@ -246,8 +280,17 @@
                 </div>
               </div>
 
+              <!-- Live / Cached Engine Readout for Games & Positions -->
+              <div id="gamesEngineBar" class="mc-engine-bar" hidden aria-live="off">
+                <span id="gamesEngineScore" class="mc-engine-score">0.00</span>
+                <button id="gamesEngineDepthBtn" class="mc-engine-depth" type="button" title="Engine depth &amp; Advanced Settings">SF18</button>
+                <span id="gamesEnginePv" class="mc-engine-pv">Calculating...</span>
+              </div>
+
               <!-- Game Replay Controls & 1-Line Note -->
               <div id="gamesSubPane" style="display:flex;flex-direction:column;gap:7px;flex:1;min-height:0">
+                <div id="gameAccuracyPanel" class="mc-acc-panel" hidden></div>
+
                 <div id="gameMoveStrip" class="mc-strip" aria-label="Game moves"></div>
 
                 <div style="display:flex;gap:6px;align-items:center">
@@ -256,6 +299,7 @@
                 </div>
 
                 <div class="mc-row-scroll">
+                  <button id="chipGameAnalyze" class="mc-chip" type="button">&#9889; <span id="chipGameAnalyzeLabel">Full Eval</span></button>
                   <button id="chipGameMistake" class="mc-chip is-danger" type="button">&#10071; Mistake</button>
                   <button id="chipGameCritical" class="mc-chip" type="button">&#11088; Key moment</button>
                   <button id="chipGameAddTree" class="mc-chip" type="button">&#127795; Add to tree</button>
@@ -358,7 +402,8 @@
     </div>
   </div>
 
-  <!-- Hidden file inputs for backup & PGN import -->
+  <!-- Hidden file inputs for sync, backup & PGN import -->
+  <input id="syncFileInput" type="file" accept="application/json,.json" hidden />
   <input id="backupFileInput" type="file" accept="application/json,.json" hidden />
   <input id="pgnFileInput" type="file" accept=".pgn,text/plain" hidden />
 

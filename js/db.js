@@ -221,7 +221,34 @@ seedNodes.push(
   }
 );
 
-function getClient() {
+const MANUAL_SYNC_ONLY_KEY = "mc_manual_sync_only_v1";
+
+function isManualSyncOnly() {
+  try {
+    return localStorage.getItem(MANUAL_SYNC_ONLY_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function setManualSyncOnly(enabled) {
+  try {
+    localStorage.setItem(MANUAL_SYNC_ONLY_KEY, enabled ? "true" : "false");
+  } catch {
+    // Ignore storage errors.
+  }
+  return Boolean(enabled);
+}
+
+function isOfflineLocalGuest() {
+  try {
+    return Boolean(localStorage.getItem("gm_offline_local_user_v1"));
+  } catch {
+    return false;
+  }
+}
+
+function getRawClient() {
   const cfg = window.APP_CONFIG || {};
 
   if (window.GM_SUPABASE_CLIENT) {
@@ -239,6 +266,12 @@ function getClient() {
 
   window.GM_SUPABASE_CLIENT = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
   return window.GM_SUPABASE_CLIENT;
+}
+
+function getClient() {
+  if (isOfflineLocalGuest()) return null;
+  if (isManualSyncOnly() && !window.__MC_FORCE_ONLINE_SYNC__) return null;
+  return getRawClient();
 }
 
 function normalizeTags(tags) {
@@ -2841,5 +2874,110 @@ window.OpeningDB = {
   upsertRepairAttempt,
   deleteRepairAttempt,
   normalizeRepairAttempt,
-  commitAllChanges
+  commitAllChanges,
+  isManualSyncOnly,
+  setManualSyncOnly,
+  isOfflineLocalGuest,
+  pendingSyncSummary() {
+    const entries = [
+      ["Repertoire moves", PENDING_NODE_SYNC_KEY],
+      ["Repairs", PENDING_REPAIR_SYNC_KEY],
+      ["Games", PENDING_GAME_SYNC_KEY],
+      ["Game notes", PENDING_GAME_ANNOTATION_SYNC_KEY],
+      ["Positions", PENDING_POSITION_SYNC_KEY],
+      ["Mistakes", PENDING_MISTAKE_SYNC_KEY],
+      ["Study cards", PENDING_SUPPORT_CARD_SYNC_KEY],
+      ["Goals", PENDING_GOAL_SYNC_KEY],
+      ["Reminders", PENDING_APP_REMINDER_SYNC_KEY],
+      ["Books", PENDING_BOOK_SYNC_KEY],
+      ["Book notes", PENDING_BOOK_NOTE_SYNC_KEY],
+      ["Events", PENDING_TOURNAMENT_NOTE_SYNC_KEY],
+      ["Ideas", PENDING_QUICK_IDEA_SYNC_KEY],
+      ["Review schedule", PENDING_REVIEW_ITEM_SYNC_KEY],
+      ["Repair attempts", PENDING_REPAIR_ATTEMPT_SYNC_KEY]
+    ];
+    const pendingLabels = [];
+    for (const [label, key] of entries) {
+      try {
+        if (workspaceStorage.getItem(key) !== null) pendingLabels.push(label);
+      } catch {
+        // Ignore storage read errors.
+      }
+    }
+    return {
+      count: pendingLabels.length,
+      labels: pendingLabels
+    };
+  },
+  async runForcedOnlineSync(fn) {
+    const prev = window.__MC_FORCE_ONLINE_SYNC__;
+    window.__MC_FORCE_ONLINE_SYNC__ = true;
+    try {
+      return await fn();
+    } finally {
+      window.__MC_FORCE_ONLINE_SYNC__ = prev;
+    }
+  },
+  async fetchRemoteSnapshot() {
+    const client = getRawClient();
+    if (!client || isOfflineLocalGuest()) {
+      throw new Error("Sign in online with Google first to sync via cloud, or use Offline Sync File.");
+    }
+    const cfg = window.APP_CONFIG || {};
+    const safeLoad = async (table, label, loader) => {
+      const ok = await flatTableAvailable(client, table, label);
+      return ok ? loader(client, table) : [];
+    };
+    const [
+      nodes,
+      repairs,
+      games,
+      game_annotations,
+      positions,
+      mistakes,
+      support_cards,
+      goals,
+      app_reminders,
+      books,
+      book_notes,
+      tournament_notes,
+      quick_ideas,
+      review_items,
+      repair_attempts
+    ] = await Promise.all([
+      loadNodesFromRemote(client, cfg.TABLE_NAME || "opening_nodes"),
+      safeLoad(cfg.REPAIR_TABLE_NAME || "repair_items", "Repairs", loadRepairItemsFromRemote),
+      safeLoad(cfg.GAMES_TABLE_NAME || "games", "Games", loadGamesFromRemote),
+      safeLoad(cfg.GAME_ANNOTATIONS_TABLE_NAME || "game_annotations", "Annotations", loadGameAnnotationsFromRemote),
+      safeLoad(cfg.POSITIONS_TABLE_NAME || "positions", "Positions", loadPositionsFromRemote),
+      safeLoad(cfg.MISTAKES_TABLE_NAME || "mistakes", "Mistakes", loadMistakesFromRemote),
+      safeLoad("support_cards", "Support cards", loadSupportCardsFromRemote),
+      safeLoad("goals", "Goals", loadGoalsFromRemote),
+      safeLoad("app_reminders", "Reminders", loadAppRemindersFromRemote),
+      safeLoad("books", "Books", loadBooksFromRemote),
+      safeLoad("book_notes", "Book notes", loadBookNotesFromRemote),
+      safeLoad("tournament_notes", "Events", loadTournamentNotesFromRemote),
+      safeLoad("quick_ideas", "Ideas", loadQuickIdeasFromRemote),
+      safeLoad("review_items", "Reviews", loadReviewItemsFromRemote),
+      safeLoad("repair_attempts", "Repair attempts", loadRepairAttemptsFromRemote)
+    ]);
+
+    return {
+      nodes,
+      repairs,
+      games,
+      game_annotations,
+      positions,
+      mistakes,
+      support_cards,
+      goals,
+      app_reminders,
+      books,
+      book_notes,
+      tournament_notes,
+      quick_ideas,
+      review_items,
+      repair_attempts
+    };
+  }
 };

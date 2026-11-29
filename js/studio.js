@@ -1,4 +1,4 @@
-import { workspaceStorage, workspaceUser } from "./auth/user-workspace.js";
+import { clearOfflineWorkspaceSession, workspaceStorage, workspaceUser } from "./auth/user-workspace.js";
 import { requireOnlyMe } from "./auth/only-me-guard.js";
 import { supabase } from "./config/supabase.js";
 import {
@@ -18,6 +18,29 @@ import {
 import { InteractiveBoard } from "./interactive-board.js";
 import { playSound } from "./sound.js";
 import { buildNotifications, visibleNotifications } from "./notification-utils.js";
+import {
+  cacheEngineForOffline,
+  ENGINE_PROFILE_KEYS,
+  ENGINE_PROFILES,
+  engineStoreStats,
+  evalToWhitePercent,
+  formatEvalScore,
+  getEnginePrefs,
+  isEngineCachedOffline,
+  loadEngineStore,
+  normalizeFenKey,
+  saveEnginePrefs,
+  saveEngineStore,
+  StockfishController
+} from "./engine.js";
+import {
+  createDeviceSyncPayload,
+  decodeClipboardSyncCode,
+  encodeClipboardSyncCode,
+  getLastSyncMeta,
+  mergeIncomingSyncPayload,
+  setLastSyncMeta
+} from "./offline-sync.js";
 import { createTrainController } from "./studio-train.js";
 import { createGamesController } from "./studio-games.js";
 import { createMeController } from "./studio-me.js";
@@ -157,8 +180,26 @@ let nodeSaveQueued = false;
 function setSyncState(mode, label) {
   syncPill.classList.toggle("is-saving", mode === "saving");
   syncPill.classList.toggle("is-offline", mode === "offline");
+  syncPill.classList.toggle("is-manual", mode === "manual");
   syncText.textContent = label;
 }
+
+function refreshIdleSyncBadge() {
+  if (activeSaves > 0 || nodeSaveRunning) return;
+  if (window.OpeningDB.isOfflineLocalGuest?.() || window.OpeningDB.isManualSyncOnly?.()) {
+    const pending = window.OpeningDB.pendingSyncSummary?.()?.count || 0;
+    setSyncState("manual", pending > 0 ? `Local (${pending})` : "Local only");
+    return;
+  }
+  if (navigator.onLine === false) {
+    setSyncState("offline", "Saved locally");
+    return;
+  }
+  setSyncState("ok", "Synced");
+}
+
+window.addEventListener("online", refreshIdleSyncBadge);
+window.addEventListener("offline", refreshIdleSyncBadge);
 
 async function saveCollection(_label, fn) {
   activeSaves += 1;
@@ -167,7 +208,7 @@ async function saveCollection(_label, fn) {
     await fn();
     activeSaves = Math.max(0, activeSaves - 1);
     if (activeSaves === 0 && !nodeSaveRunning) {
-      setSyncState(navigator.onLine === false ? "offline" : "ok", navigator.onLine === false ? "Saved locally" : "Synced");
+      refreshIdleSyncBadge();
     }
   } catch (err) {
     activeSaves = Math.max(0, activeSaves - 1);
@@ -191,7 +232,7 @@ async function saveNodes() {
     } while (nodeSaveQueued);
 
     if (activeSaves === 0) {
-      setSyncState(navigator.onLine === false ? "offline" : "ok", navigator.onLine === false ? "Saved locally" : "Synced");
+      refreshIdleSyncBadge();
     }
   } catch (err) {
     console.warn("Node sync warning:", err);
@@ -294,9 +335,24 @@ function setSelectedNodeId(id) {
   else workspaceStorage.removeItem(SELECTED_NODE_KEY);
 }
 
+/* ---------- Stockfish 18 Eval Bar & Engine Readout ---------- */
+const evalToggleBtn = document.getElementById("evalToggleBtn");
+const evalToggleText = document.getElementById("evalToggleText");
+let latestBuildBestMove = null;
+
+const engine = new StockfishController({
+  onUpdate: snap => paintEvalSnapshot(snap),
+  onStatus: (kind, msg) => {
+    if (kind === "error") {
+      toast(escapeHtml(msg));
+    }
+  }
+});
+
 /* ---------- Shared Context ---------- */
 const ctx = {
   state,
+  engine,
   escapeHtml,
   cleanSan,
   formatStoredMove,
@@ -314,6 +370,9 @@ const ctx = {
   },
   navigate(tab, options = {}) {
     switchTab(tab, options);
+  },
+  onBoardPositionChanged() {
+    syncActiveBoardEval();
   },
   refreshBadges,
   updateContextTitle
@@ -339,8 +398,268 @@ let buildGame = createChessGame("w");
 const buildBoard = new InteractiveBoard(buildBoardEl, {
   interactive: true,
   coords: true,
-  onMove: (from, to, promotion) => handleBuildMove(from, to, promotion)
+  onMove: (from, to, promotion) => handleBuildMove(from, to, promotion),
+  onFlip: () => syncActiveBoardEval()
 });
+
+function activeEvalTargets() {
+  if (state.activeTab === "build") {
+    return {
+      tab: "build",
+      board: buildBoard,
+      fen: buildGame?.fen?.() || "",
+      stageEl: document.getElementById("buildBoardStage"),
+      barEl: document.getElementById("buildEvalBar"),
+      readoutEl: document.getElementById("buildEngineBar"),
+      scoreEl: document.getElementById("buildEngineScore"),
+      depthEl: document.getElementById("buildEngineDepthBtn"),
+      pvEl: document.getElementById("buildEnginePv"),
+      playBtn: document.getElementById("buildPlayBestBtn")
+    };
+  }
+  if (state.activeTab === "games") {
+    return {
+      tab: "games",
+      board: gamesCtrl.board,
+      fen: gamesCtrl.currentFen(),
+      stageEl: document.getElementById("gamesBoardStage"),
+      barEl: document.getElementById("gamesEvalBar"),
+      readoutEl: document.getElementById("gamesEngineBar"),
+      scoreEl: document.getElementById("gamesEngineScore"),
+      depthEl: document.getElementById("gamesEngineDepthBtn"),
+      pvEl: document.getElementById("gamesEnginePv"),
+      playBtn: null
+    };
+  }
+  if (state.activeTab === "train" && trainCtrl.isCardFinished()) {
+    return {
+      tab: "train",
+      board: trainCtrl.board,
+      fen: trainCtrl.currentFen(),
+      stageEl: document.getElementById("trainBoardStage"),
+      barEl: document.getElementById("trainEvalBar"),
+      readoutEl: null,
+      scoreEl: null,
+      depthEl: null,
+      pvEl: null,
+      playBtn: null
+    };
+  }
+  return null;
+}
+
+function hideAllEvalUi() {
+  ["build", "train", "games"].forEach(prefix => {
+    const stage = document.getElementById(`${prefix}BoardStage`);
+    const bar = document.getElementById(`${prefix}EvalBar`);
+    stage?.classList.remove("has-eval");
+    if (bar) bar.hidden = true;
+  });
+  const bEng = document.getElementById("buildEngineBar");
+  const gEng = document.getElementById("gamesEngineBar");
+  if (bEng) bEng.hidden = true;
+  if (gEng) gEng.hidden = true;
+  buildBoard.setArrows([]);
+  gamesCtrl.board.setArrows([]);
+  trainCtrl.board.setArrows([]);
+}
+
+function updateTopEvalPill(prefs, snap = null) {
+  if (!evalToggleBtn || !evalToggleText) return;
+  evalToggleBtn.classList.toggle("is-live", Boolean(prefs.enabled));
+  evalToggleBtn.classList.toggle("is-cached", Boolean(!prefs.enabled && snap));
+
+  if (prefs.enabled) {
+    const profile = ENGINE_PROFILES[prefs.profile] || ENGINE_PROFILES.balanced;
+    evalToggleText.textContent = snap ? formatEvalScore(snap, true) : profile.short;
+  } else if (snap) {
+    evalToggleText.textContent = `${formatEvalScore(snap, true)}`;
+  } else {
+    evalToggleText.textContent = "Eval";
+  }
+}
+
+function paintEvalSnapshot(snap) {
+  const target = activeEvalTargets();
+  const prefs = getEnginePrefs();
+  if (!target || !snap) return;
+
+  if (snap.fen && target.fen && normalizeFenKey(snap.fen) !== normalizeFenKey(target.fen)) {
+    return;
+  }
+
+  target.stageEl?.classList.add("has-eval");
+  if (target.barEl) {
+    target.barEl.hidden = false;
+    const flipped = target.board.orientation === "b";
+    target.barEl.classList.toggle("is-flipped", flipped);
+
+    const whitePct = evalToWhitePercent(snap);
+    const fillEl = target.barEl.querySelector(".mc-eval-fill");
+    const scoreLbl = target.barEl.querySelector(".mc-eval-score");
+    if (fillEl) fillEl.style.height = `${whitePct.toFixed(1)}%`;
+
+    if (scoreLbl) {
+      const whiteAhead = whitePct >= 50;
+      const putAtTop = flipped ? whiteAhead : !whiteAhead;
+      scoreLbl.classList.toggle("is-top", putAtTop);
+      scoreLbl.classList.toggle("is-dark-bg", !whiteAhead);
+      scoreLbl.textContent = formatEvalScore(snap, true);
+    }
+  }
+
+  if (target.readoutEl) {
+    target.readoutEl.hidden = false;
+    const whitePct = evalToWhitePercent(snap);
+    if (target.scoreEl) {
+      target.scoreEl.textContent = formatEvalScore(snap, false);
+      target.scoreEl.classList.toggle("is-black", whitePct < 49.5);
+    }
+    if (target.depthEl) {
+      const isCached = Boolean(snap.cached && !snap.live);
+      target.depthEl.classList.toggle("is-thinking", Boolean(snap.running && !isCached));
+      target.depthEl.classList.toggle("is-cached", isCached);
+      if (isCached) {
+        target.depthEl.textContent = `${snap.source || "PC"} d${snap.depth || 18}`;
+      } else if (snap.terminal) {
+        target.depthEl.textContent = snap.terminal === "checkmate" ? "Mate" : "Draw";
+      } else {
+        target.depthEl.textContent = snap.running ? `SF18 d${snap.depth}` : `SF18 d${snap.depth} ✓`;
+      }
+    }
+    if (target.pvEl) {
+      if (snap.terminal === "checkmate") {
+        target.pvEl.textContent = snap.winner === "w" ? "Checkmate • White wins" : "Checkmate • Black wins";
+      } else if (snap.terminal === "draw") {
+        target.pvEl.textContent = "Drawn position";
+      } else if (Array.isArray(snap.lines) && snap.lines.length > 1) {
+        target.pvEl.textContent = snap.lines
+          .slice(0, 3)
+          .map(l => `${l.bestSan || ""} (${formatEvalScore(l, true)})`)
+          .filter(Boolean)
+          .join("  ·  ");
+      } else if (snap.pvSan?.length) {
+        target.pvEl.textContent = snap.pvSan.join(" ");
+      } else {
+        target.pvEl.textContent = snap.cached ? "Synced evaluation" : "Ready";
+      }
+    }
+    if (target.playBtn) {
+      if (snap.bestFrom && snap.bestTo && snap.bestSan) {
+        latestBuildBestMove = {
+          from: snap.bestFrom,
+          to: snap.bestTo,
+          promotion: snap.bestUci?.length > 4 ? snap.bestUci[4].toLowerCase() : "q",
+          san: snap.bestSan
+        };
+        target.playBtn.hidden = false;
+        target.playBtn.textContent = `+ ${snap.bestSan}`;
+      } else {
+        latestBuildBestMove = null;
+        target.playBtn.hidden = true;
+      }
+    }
+  }
+
+  // Paint Best-Move SVG Arrows on the active board
+  if (prefs.showArrow && (prefs.enabled || snap.cached)) {
+    const arrows = [];
+    if (snap.bestFrom && snap.bestTo) {
+      arrows.push({ from: snap.bestFrom, to: snap.bestTo, color: "rgba(52, 199, 138, 0.86)" });
+    }
+    if (prefs.enabled && Array.isArray(snap.lines) && snap.lines.length > 1) {
+      const second = snap.lines[1];
+      if (second?.bestFrom && second?.bestTo && (second.bestFrom !== snap.bestFrom || second.bestTo !== snap.bestTo)) {
+        arrows.push({ from: second.bestFrom, to: second.bestTo, color: "rgba(88, 185, 240, 0.48)" });
+      }
+    }
+    target.board.setArrows(arrows);
+  } else {
+    target.board.setArrows([]);
+  }
+
+  updateTopEvalPill(prefs, snap);
+}
+
+function syncActiveBoardEval() {
+  const prefs = getEnginePrefs();
+  const target = activeEvalTargets();
+
+  // Hide inactive tabs' eval bars
+  ["build", "train", "games"].forEach(prefix => {
+    if (!target || target.tab !== prefix) {
+      document.getElementById(`${prefix}BoardStage`)?.classList.remove("has-eval");
+      const bar = document.getElementById(`${prefix}EvalBar`);
+      if (bar) bar.hidden = true;
+    }
+  });
+  if (!target || target.tab !== "build") {
+    const bEng = document.getElementById("buildEngineBar");
+    if (bEng) bEng.hidden = true;
+    buildBoard.setArrows([]);
+  }
+  if (!target || target.tab !== "games") {
+    const gEng = document.getElementById("gamesEngineBar");
+    if (gEng) gEng.hidden = true;
+    gamesCtrl.board.setArrows([]);
+  }
+  if (!target || target.tab !== "train") {
+    trainCtrl.board.setArrows([]);
+  }
+
+  if (!target || !target.fen) {
+    engine.stop();
+    updateTopEvalPill(prefs, null);
+    return;
+  }
+
+  if (prefs.enabled) {
+    target.stageEl?.classList.add("has-eval");
+    if (target.barEl) {
+      target.barEl.hidden = false;
+      target.barEl.classList.toggle("is-flipped", target.board.orientation === "b");
+    }
+    if (target.readoutEl) {
+      target.readoutEl.hidden = false;
+    }
+    updateTopEvalPill(prefs, null);
+    engine.evaluateFen(target.fen).catch(() => {});
+    return;
+  }
+
+  // Live engine is OFF: zero CPU & zero data, but display synced PC evaluation if available!
+  engine.stop();
+  if (prefs.showSavedWhenOff) {
+    const saved = engine.getCachedPositionEval(target.fen) ||
+      (target.tab === "games" ? gamesCtrl.currentPlySavedEval() : null);
+    if (saved && (saved.cached || saved.terminal)) {
+      if (!saved.terminal && !saved.cached) {
+        hideAllEvalUi();
+        updateTopEvalPill(prefs, null);
+        return;
+      }
+      if (saved.cached) {
+        paintEvalSnapshot(saved);
+        return;
+      }
+    }
+  }
+
+  hideAllEvalUi();
+  updateTopEvalPill(prefs, null);
+}
+
+function toggleLiveEvalBar() {
+  const cur = getEnginePrefs();
+  const next = saveEnginePrefs({ enabled: !cur.enabled });
+  const profile = ENGINE_PROFILES[next.profile] || ENGINE_PROFILES.balanced;
+  syncActiveBoardEval();
+  toast(
+    next.enabled
+      ? `&#9889; Stockfish 18 Eval Bar <b>ON</b> (${escapeHtml(profile.label)})`
+      : "Eval Bar live engine paused"
+  );
+}
 
 function handleBuildMove(from, to, promotion = "q") {
   if (!buildGame) return;
@@ -557,6 +876,9 @@ function renderBuild() {
 
   renderTreeInto(pcTreeListEl, state.treeFilter);
   updateContextTitle();
+  if (state.activeTab === "build") {
+    syncActiveBoardEval();
+  }
 }
 
 function renderTreeInto(container, filterQuery = "", onPick = null) {
@@ -1142,10 +1464,133 @@ function openAlertsSheet() {
   });
 }
 
-/* ---------- Settings Sheet (Themes, Pieces, Sound, Backup, Account) ---------- */
+/* ---------- Persist Merged Workspace State ---------- */
+async function persistMergedWorkspace({ mergedState, mergedEngineStore, mergedStudyDays }) {
+  state.nodes = mergedState.nodes;
+  state.games = mergedState.games;
+  state.annotations = mergedState.annotations;
+  state.positions = mergedState.positions;
+  state.repairs = mergedState.repairs;
+  state.mistakes = mergedState.mistakes;
+  state.reviewItems = mergedState.reviewItems;
+  state.repairAttempts = mergedState.repairAttempts;
+  state.supportCards = mergedState.supportCards;
+  state.goals = mergedState.goals;
+  state.reminders = mergedState.reminders;
+  state.books = mergedState.books;
+  state.bookNotes = mergedState.bookNotes;
+  state.tournamentNotes = mergedState.tournamentNotes;
+  state.quickIdeas = mergedState.quickIdeas;
+
+  if (mergedEngineStore) {
+    saveEngineStore(mergedEngineStore);
+  }
+  if (Array.isArray(mergedStudyDays) && mergedStudyDays.length) {
+    workspaceStorage.setItem(STUDY_DAYS_KEY, JSON.stringify(mergedStudyDays));
+  }
+
+  await window.OpeningDB.saveAllNodes(state.nodes, { allowEmpty: true });
+  await Promise.all([
+    window.OpeningDB.saveAllRepairItems(state.repairs, { allowEmpty: true }),
+    window.OpeningDB.saveAllGames(state.games, { allowEmpty: true }),
+    window.OpeningDB.saveAllGameAnnotations(state.annotations, { allowEmpty: true }),
+    window.OpeningDB.saveAllPositions(state.positions, { allowEmpty: true }),
+    window.OpeningDB.saveAllMistakes(state.mistakes, { allowEmpty: true }),
+    window.OpeningDB.saveAllReviewItems(state.reviewItems, { allowEmpty: true }),
+    window.OpeningDB.saveAllRepairAttempts(state.repairAttempts, { allowEmpty: true }),
+    window.OpeningDB.saveAllSupportCards(state.supportCards, { allowEmpty: true }),
+    window.OpeningDB.saveAllGoals(state.goals, { allowEmpty: true }),
+    window.OpeningDB.saveAllAppReminders(state.reminders, { allowEmpty: true }),
+    window.OpeningDB.saveAllBooks(state.books, { allowEmpty: true }),
+    window.OpeningDB.saveAllBookNotes(state.bookNotes, { allowEmpty: true }),
+    window.OpeningDB.saveAllTournamentNotes(state.tournamentNotes, { allowEmpty: true }),
+    window.OpeningDB.saveAllQuickIdeas(state.quickIdeas, { allowEmpty: true })
+  ]);
+
+  renderBuild();
+  trainCtrl.refresh();
+  gamesCtrl.refresh();
+  meCtrl.refresh();
+  refreshBadges();
+  syncActiveBoardEval();
+  refreshIdleSyncBadge();
+}
+
+function downloadJsonBlob(filename, payload) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function exportDeviceSyncFile(mode = "full") {
+  const payload = createDeviceSyncPayload({
+    state,
+    engineStore: loadEngineStore(),
+    studyDays: getStudyDays(),
+    boardSettings: getStoredBoardAppearance(),
+    mode
+  });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const suffix = mode === "evals_only" ? "pc-evals" : "sync";
+  downloadJsonBlob(`movecraft-${suffix}-${stamp}.json`, payload);
+  setLastSyncMeta(workspaceStorage, {
+    method: mode === "evals_only" ? "Exported PC eval pack" : "Exported offline sync file"
+  });
+  toast(mode === "evals_only" ? "PC evaluations pack downloaded" : "Offline sync file downloaded");
+}
+
+async function applySmartSyncMerge(incomingRaw, methodLabel = "Offline sync file") {
+  const result = mergeIncomingSyncPayload({
+    state,
+    engineStore: loadEngineStore(),
+    studyDays: getStudyDays(),
+    incoming: incomingRaw,
+    db: window.OpeningDB
+  });
+  await persistMergedWorkspace(result);
+  setLastSyncMeta(workspaceStorage, { method: methodLabel });
+
+  const s = result.summary;
+  const parts = [];
+  if (s.addedNodes > 0) parts.push(`+${s.addedNodes} moves`);
+  if (s.addedGames > 0) parts.push(`+${s.addedGames} games`);
+  if (s.mergedGameReports > 0) parts.push(`${s.mergedGameReports} game evals`);
+  if (s.mergedPositionEvals > 0) parts.push(`${s.mergedPositionEvals} pos evals`);
+  const summaryTxt = parts.length ? parts.join(", ") : "All devices up to date";
+  toast(`&#10003; Synced: <b>${escapeHtml(summaryTxt)}</b>`);
+}
+
+async function runSmartCloudDeviceSync() {
+  if (navigator.onLine === false) {
+    toast("You're offline — use Export / Merge Sync File in Advanced Settings for zero-data sync!");
+    return;
+  }
+  await saveCollection("Cloud Sync", async () => {
+    await window.OpeningDB.runForcedOnlineSync(async () => {
+      const remote = await window.OpeningDB.fetchRemoteSnapshot();
+      const result = mergeIncomingSyncPayload({
+        state,
+        engineStore: loadEngineStore(),
+        studyDays: getStudyDays(),
+        incoming: remote,
+        db: window.OpeningDB
+      });
+      await persistMergedWorkspace(result);
+      await window.OpeningDB.commitAllChanges();
+      setLastSyncMeta(workspaceStorage, { method: "Cloud smart sync" });
+    });
+  });
+  refreshIdleSyncBadge();
+  toast("&#9729; All devices synced &amp; merged");
+}
+
+/* ---------- Settings & Advanced Settings Sheet ---------- */
 function exportFullBackup() {
   const payload = {
-    version: 8,
+    version: 9,
     exported_at: new Date().toISOString(),
     nodes: state.nodes,
     repairs: state.repairs,
@@ -1162,16 +1607,13 @@ function exportFullBackup() {
     book_notes: state.bookNotes,
     tournament_notes: state.tournamentNotes,
     quick_ideas: state.quickIdeas,
+    engine_evals: loadEngineStore(),
+    study_days: getStudyDays(),
     board_settings: getStoredBoardAppearance()
   };
 
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `movecraft-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  link.click();
-  URL.revokeObjectURL(link.href);
-  toast("Backup downloaded");
+  downloadJsonBlob(`movecraft-backup-${new Date().toISOString().slice(0, 10)}.json`, payload);
+  toast("Full backup downloaded");
 }
 
 async function importBackupObject(raw) {
@@ -1228,12 +1670,19 @@ async function importBackupObject(raw) {
     state.quickIdeas = raw.quick_ideas.map(i => window.OpeningDB.normalizeQuickIdea(i));
     await window.OpeningDB.saveAllQuickIdeas(state.quickIdeas, { allowEmpty: true });
   }
+  if (raw?.engine_evals && typeof raw.engine_evals === "object") {
+    saveEngineStore(raw.engine_evals);
+  }
+  if (Array.isArray(raw?.study_days)) {
+    workspaceStorage.setItem(STUDY_DAYS_KEY, JSON.stringify(raw.study_days));
+  }
 
   renderBuild();
   trainCtrl.refresh();
   gamesCtrl.refresh();
   meCtrl.refresh();
   refreshBadges();
+  syncActiveBoardEval();
   toast("Backup restored & synced");
 }
 
@@ -1243,12 +1692,128 @@ function refreshAllBoardsAppearance() {
   gamesCtrl.board.refreshPieceAssets();
 }
 
-function openSettingsSheet() {
+let treeScanRunning = false;
+
+async function scanRepertoireTreeEvals(onProgress) {
+  if (treeScanRunning) {
+    engine.cancelBatch();
+    treeScanRunning = false;
+    return false;
+  }
+  if (!state.nodes.length) {
+    toast("Add moves to your repertoire tree first");
+    return false;
+  }
+  treeScanRunning = true;
+  const prefs = getEnginePrefs();
+  const profile = ENGINE_PROFILES[prefs.profile] || ENGINE_PROFILES.pc_deep;
+  const fens = ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"];
+
+  for (const node of state.nodes) {
+    const path = pathNodesFor(node);
+    const attempt = bestBoardAttempt(path);
+    if (attempt?.game) {
+      fens.push(attempt.game.fen());
+    }
+  }
+
+  const uniqueFens = [...new Set(fens)];
+  try {
+    for (let i = 0; i < uniqueFens.length; i += 1) {
+      if (!treeScanRunning) break;
+      const fen = uniqueFens[i];
+      onProgress?.(i + 1, uniqueFens.length, profile.depth);
+      const cached = engine.getCachedPositionEval(fen);
+      if (cached && (cached.depth || 0) >= profile.depth) continue;
+      await engine.evaluateFen(fen, { depth: profile.depth, multipv: 1, silent: true });
+    }
+    const finishedCleanly = treeScanRunning;
+    treeScanRunning = false;
+    syncActiveBoardEval();
+    return finishedCleanly;
+  } catch (err) {
+    treeScanRunning = false;
+    throw err;
+  }
+}
+
+function openClipboardSyncSheet() {
+  openSheet("Clipboard device sync", body => {
+    body.innerHTML = `
+      <p style="margin:0;font-size:13px;color:var(--muted)">
+        Copy a compressed sync code from one device and paste it on another (via USB, Phone Link, KDE Connect, or local chat) — zero internet needed.
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="cbCopyFullBtn" class="mc-btn is-small is-primary" type="button">Copy full sync code</button>
+        <button id="cbCopyEvalsBtn" class="mc-btn is-small" type="button">Copy PC evals only</button>
+      </div>
+      <label class="mc-field">
+        <span class="mc-label">Paste sync code from other device</span>
+        <textarea id="cbPasteIn" class="mc-textarea" style="font-family:var(--font-mono);font-size:12px" placeholder="MC1:..."></textarea>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button id="cbMergeBtn" class="mc-btn is-primary" type="button">Merge sync code</button>
+      </div>
+    `;
+
+    const doCopy = async mode => {
+      try {
+        const payload = createDeviceSyncPayload({
+          state,
+          engineStore: loadEngineStore(),
+          studyDays: getStudyDays(),
+          boardSettings: getStoredBoardAppearance(),
+          mode
+        });
+        const code = await encodeClipboardSyncCode(payload);
+        body.querySelector("#cbPasteIn").value = code;
+        await navigator.clipboard.writeText(code);
+        toast("Sync code copied to clipboard");
+      } catch (err) {
+        toast(`Could not copy automatically — select the text box and copy.`);
+      }
+    };
+
+    body.querySelector("#cbCopyFullBtn").addEventListener("click", () => doCopy("full"));
+    body.querySelector("#cbCopyEvalsBtn").addEventListener("click", () => doCopy("evals_only"));
+
+    body.querySelector("#cbMergeBtn").addEventListener("click", async () => {
+      const rawText = body.querySelector("#cbPasteIn").value.trim();
+      if (!rawText) return;
+      try {
+        const decoded = await decodeClipboardSyncCode(rawText);
+        closeSheet();
+        await saveCollection("Sync", () => applySmartSyncMerge(decoded, "Clipboard sync code"));
+      } catch (err) {
+        toast(escapeHtml(err?.message || "Invalid sync code"));
+      }
+    });
+  });
+}
+
+function openSettingsSheet(options = {}) {
+  let advOpen = Boolean(options?.openAdvanced);
+  let engineCached = false;
+  let cachingProgress = null;
+
   openSheet("Settings", body => {
+    const checkCache = async () => {
+      engineCached = await isEngineCachedOffline();
+      paint();
+    };
+
     const paint = () => {
       const appTheme = getAppTheme();
       const boardApp = getStoredBoardAppearance();
       const soundOn = isSoundEnabled();
+      const engPrefs = getEnginePrefs();
+      const manualOnly = Boolean(window.OpeningDB.isManualSyncOnly?.());
+      const pendingInfo = window.OpeningDB.pendingSyncSummary?.() || { count: 0, labels: [] };
+      const eStats = engineStoreStats();
+      const lastSync = getLastSyncMeta(workspaceStorage);
+      const lastSyncLabel = lastSync?.at
+        ? `${lastSync.method} · ${new Date(lastSync.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`
+        : "Not synced yet on this device";
 
       body.innerHTML = `
         <div class="mc-field">
@@ -1304,17 +1869,123 @@ function openSettingsSheet() {
           </button>
         </div>
 
+        <!-- ADVANCED SETTINGS: Stockfish 18 Eval Bar & Offline Multi-Device Sync -->
+        <div class="mc-adv-card${advOpen ? " is-open" : ""}" id="stAdvCard">
+          <button id="stAdvToggleBtn" type="button" class="mc-adv-toggle">
+            <span>&#9881; Advanced Settings <small style="color:var(--muted);font-weight:600">• Eval Bar &amp; Offline Device Sync</small></span>
+            <span style="color:var(--muted)">${advOpen ? "&#9652;" : "&#9662;"}</span>
+          </button>
+
+          <div class="mc-adv-body">
+            <!-- 1. Stockfish 18 Eval Bar & PC High Accuracy -->
+            <div class="mc-field">
+              <span class="mc-label">&#9889; Free Stockfish 18 NNUE Eval Bar</span>
+              <button id="advEvalEnableBtn" type="button" class="mc-list-item" style="background:var(--surface);text-align:left">
+                <div class="mc-list-item-main">
+                  <div class="mc-list-item-title">Live Eval Bar</div>
+                  <div class="mc-list-item-sub">${engPrefs.enabled ? "Running locally on CPU (0 data)" : "Paused — press V or tap Eval anytime"}</div>
+                </div>
+                <strong style="color:${engPrefs.enabled ? "var(--good)" : "var(--muted)"};font-size:13px">${engPrefs.enabled ? "ON" : "OFF"}</strong>
+              </button>
+            </div>
+
+            <div class="mc-field">
+              <span class="mc-label">Engine accuracy preset (use PC High/Max on desktop)</span>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px">
+                ${ENGINE_PROFILE_KEYS.map(key => {
+                  const p = ENGINE_PROFILES[key];
+                  const active = engPrefs.profile === key;
+                  return `
+                    <button type="button" class="mc-list-item" style="background:var(--surface);text-align:left;border:1.5px solid ${active ? "var(--accent)" : "transparent"}" data-eng-prof="${key}">
+                      <div class="mc-list-item-main">
+                        <div class="mc-list-item-title" style="font-size:13px">${escapeHtml(p.label)}</div>
+                        <div class="mc-list-item-sub" style="font-size:11.5px">Depth ${p.depth} · ${p.hash}MB</div>
+                      </div>
+                    </button>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px">
+              <button id="advArrowBtn" type="button" class="mc-list-item" style="background:var(--surface);text-align:left;padding:9px 10px">
+                <div class="mc-list-item-main">
+                  <div class="mc-list-item-title" style="font-size:12.5px">Best arrow</div>
+                  <div class="mc-list-item-sub" style="font-size:11.5px">${engPrefs.showArrow ? "Shown" : "Hidden"}</div>
+                </div>
+              </button>
+              <button id="advLinesBtn" type="button" class="mc-list-item" style="background:var(--surface);text-align:left;padding:9px 10px">
+                <div class="mc-list-item-main">
+                  <div class="mc-list-item-title" style="font-size:12.5px">Top lines</div>
+                  <div class="mc-list-item-sub" style="font-size:11.5px">${engPrefs.multipv} line${engPrefs.multipv > 1 ? "s" : ""}</div>
+                </div>
+              </button>
+              <button id="advSavedEvalsBtn" type="button" class="mc-list-item" style="background:var(--surface);text-align:left;padding:9px 10px">
+                <div class="mc-list-item-main">
+                  <div class="mc-list-item-title" style="font-size:12.5px">PC evals</div>
+                  <div class="mc-list-item-sub" style="font-size:11.5px">${engPrefs.showSavedWhenOff ? "Show offline" : "Hide"}</div>
+                </div>
+              </button>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center">
+              <button id="advCacheEngineBtn" class="mc-btn is-small${engineCached ? "" : " is-primary"}" type="button" ${cachingProgress !== null ? "disabled" : ""}>
+                ${cachingProgress !== null
+                  ? `Caching ${cachingProgress}%...`
+                  : engineCached
+                    ? "&#10003; Engine Saved Offline"
+                    : "Save Engine for Offline PC"}
+              </button>
+              <button id="advScanTreeBtn" class="mc-btn is-small" type="button">
+                ${treeScanRunning ? "Stop Tree Scan" : "&#9889; Pre-Eval Repertoire Tree"}
+              </button>
+            </div>
+
+            <!-- 2. Sync All Devices Anytime (Zero-Hotspot Offline Sync + Data-Saver Control) -->
+            <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:9px">
+              <span class="mc-label">&#128259; Sync All Devices Anytime (Save Data / No Hotspot)</span>
+
+              <button id="advManualSyncBtn" type="button" class="mc-list-item" style="background:var(--surface);text-align:left">
+                <div class="mc-list-item-main">
+                  <div class="mc-list-item-title">Data-Saver / Manual Sync Mode</div>
+                  <div class="mc-list-item-sub">${manualOnly ? "Zero background network — syncs only when you tap Sync" : "Auto-syncs to cloud when online"}</div>
+                </div>
+                <strong style="color:${manualOnly ? "var(--info)" : "var(--muted)"};font-size:12.5px">${manualOnly ? "MANUAL" : "AUTO"}</strong>
+              </button>
+
+              <div style="font-size:12px;color:var(--muted);line-height:1.45">
+                <b>Zero-hotspot PC &harr; Phone sync:</b> Export a sync file, send via USB cable, Bluetooth, or Quick Share, then tap <b>Merge Sync File</b> on your other device. Deeper PC Stockfish evals &amp; edits from both devices merge automatically!
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:7px">
+                <button id="advMergeFileBtn" class="mc-btn is-small is-primary" type="button">&#128257; Merge Sync File</button>
+                <button id="advExportSyncBtn" class="mc-btn is-small" type="button">Export Sync File</button>
+                <button id="advExportEvalsBtn" class="mc-btn is-small" type="button">Export PC Evals Only</button>
+                <button id="advClipboardSyncBtn" class="mc-btn is-small" type="button">Sync Code</button>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding-top:2px">
+                <button id="advCloudMergeBtn" class="mc-btn is-small" type="button">&#9729; Smart Sync Cloud Now</button>
+                <span style="font-size:11.5px;color:var(--muted)">
+                  ${eStats.positionCount} cached evals${eStats.maxDepth ? ` (max d${eStats.maxDepth})` : ""} • ${pendingInfo.count ? `${pendingInfo.count} local queue` : "0 queued"}
+                </span>
+              </div>
+              <div style="font-size:11px;color:var(--muted)">${escapeHtml(lastSyncLabel)}</div>
+            </div>
+          </div>
+        </div>
+
         <div class="mc-field">
-          <span class="mc-label">Cloud sync &amp; backups</span>
+          <span class="mc-label">Backups</span>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
             <button id="stSyncNowBtn" class="mc-btn is-small is-primary" type="button">Sync now</button>
             <button id="stExportBtn" class="mc-btn is-small" type="button">Export backup</button>
-            <button id="stImportBtn" class="mc-btn is-small" type="button">Import backup</button>
+            <button id="stImportBtn" class="mc-btn is-small" type="button">Restore backup</button>
           </div>
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border)">
-          <span style="font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis">${escapeHtml(workspaceUser?.email || "Signed in")}</span>
+          <span style="font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis">${escapeHtml(workspaceUser?.email || "Offline Studio")}</span>
           <button id="stLogoutBtn" class="mc-btn is-small is-danger" type="button">Sign out</button>
         </div>
       `;
@@ -1352,10 +2023,133 @@ function openSettingsSheet() {
         paint();
       });
 
+      // Advanced Settings toggle & controls
+      body.querySelector("#stAdvToggleBtn").addEventListener("click", () => {
+        advOpen = !advOpen;
+        paint();
+      });
+
+      body.querySelector("#advEvalEnableBtn")?.addEventListener("click", () => {
+        saveEnginePrefs({ enabled: !engPrefs.enabled });
+        syncActiveBoardEval();
+        paint();
+      });
+
+      body.querySelectorAll("[data-eng-prof]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          saveEnginePrefs({ profile: btn.dataset.engProf });
+          syncActiveBoardEval();
+          paint();
+        });
+      });
+
+      body.querySelector("#advArrowBtn")?.addEventListener("click", () => {
+        saveEnginePrefs({ showArrow: !engPrefs.showArrow });
+        syncActiveBoardEval();
+        paint();
+      });
+
+      body.querySelector("#advLinesBtn")?.addEventListener("click", () => {
+        const nextPv = (engPrefs.multipv % 3) + 1;
+        saveEnginePrefs({ multipv: nextPv });
+        syncActiveBoardEval();
+        paint();
+      });
+
+      body.querySelector("#advSavedEvalsBtn")?.addEventListener("click", () => {
+        saveEnginePrefs({ showSavedWhenOff: !engPrefs.showSavedWhenOff });
+        syncActiveBoardEval();
+        paint();
+      });
+
+      body.querySelector("#advCacheEngineBtn")?.addEventListener("click", async () => {
+        if (navigator.onLine === false && !engineCached) {
+          toast("Connect briefly once to cache Stockfish 18 — then it runs 100% offline forever!");
+          return;
+        }
+        try {
+          cachingProgress = 1;
+          paint();
+          await cacheEngineForOffline(pct => {
+            cachingProgress = pct;
+            const btn = body.querySelector("#advCacheEngineBtn");
+            if (btn) btn.textContent = `Caching ${pct}%...`;
+          });
+          cachingProgress = null;
+          engineCached = true;
+          paint();
+          toast("&#9889; Stockfish 18 saved offline — 0 data needed from now on!");
+        } catch (err) {
+          cachingProgress = null;
+          paint();
+          toast(escapeHtml(err?.message || "Could not cache engine offline"));
+        }
+      });
+
+      body.querySelector("#advScanTreeBtn")?.addEventListener("click", async () => {
+        const btn = body.querySelector("#advScanTreeBtn");
+        if (treeScanRunning) {
+          engine.cancelBatch();
+          treeScanRunning = false;
+          paint();
+          toast("Stopped tree evaluation");
+          return;
+        }
+        try {
+          paint();
+          const done = await scanRepertoireTreeEvals((cur, total, d) => {
+            const b = body.querySelector("#advScanTreeBtn");
+            if (b) b.textContent = `Scanning ${cur}/${total} (d${d}) · Stop`;
+          });
+          paint();
+          if (done) {
+            toast("&#9889; Repertoire tree evaluated — export Sync File to share with your phone!");
+          }
+        } catch (err) {
+          paint();
+          toast(escapeHtml(err?.message || "Tree scan stopped"));
+        }
+      });
+
+      body.querySelector("#advManualSyncBtn")?.addEventListener("click", () => {
+        window.OpeningDB.setManualSyncOnly?.(!manualOnly);
+        refreshIdleSyncBadge();
+        paint();
+      });
+
+      body.querySelector("#advExportSyncBtn")?.addEventListener("click", () => exportDeviceSyncFile("full"));
+      body.querySelector("#advExportEvalsBtn")?.addEventListener("click", () => exportDeviceSyncFile("evals_only"));
+
+      body.querySelector("#advMergeFileBtn")?.addEventListener("click", () => {
+        const syncIn = document.getElementById("syncFileInput");
+        syncIn.onchange = async ev => {
+          const file = ev.target.files?.[0];
+          if (!file) return;
+          try {
+            const parsed = JSON.parse(await file.text());
+            closeSheet();
+            await saveCollection("Offline Sync", () => applySmartSyncMerge(parsed, `Merged ${file.name}`));
+          } catch (err) {
+            toast(`Merge failed: ${escapeHtml(err.message || "Invalid sync file")}`);
+          } finally {
+            syncIn.value = "";
+          }
+        };
+        syncIn.click();
+      });
+
+      body.querySelector("#advClipboardSyncBtn")?.addEventListener("click", () => {
+        openClipboardSyncSheet();
+      });
+
+      body.querySelector("#advCloudMergeBtn")?.addEventListener("click", async () => {
+        closeSheet();
+        await runSmartCloudDeviceSync();
+      });
+
       body.querySelector("#stSyncNowBtn").addEventListener("click", async () => {
         closeSheet();
-        await saveCollection("Sync", () => window.OpeningDB.commitAllChanges());
-        toast("Cloud sync complete");
+        await runSmartCloudDeviceSync();
       });
 
       body.querySelector("#stExportBtn").addEventListener("click", exportFullBackup);
@@ -1379,12 +2173,18 @@ function openSettingsSheet() {
       });
 
       body.querySelector("#stLogoutBtn").addEventListener("click", async () => {
-        await supabase.auth.signOut();
+        clearOfflineWorkspaceSession();
+        try {
+          await supabase.auth.signOut();
+        } catch {
+          // Allow clean sign-out even while offline.
+        }
         window.location.replace("./login.html");
       });
     };
 
     paint();
+    checkCache();
   });
 }
 
@@ -1453,6 +2253,7 @@ function switchTab(tab, options = {}) {
   }
 
   updateContextTitle();
+  syncActiveBoardEval();
 }
 
 /* ---------- Wire Buttons & Keyboard Shortcuts ---------- */
@@ -1465,6 +2266,14 @@ document.getElementById("btnBuildPrev").addEventListener("click", stepBuildPrev)
 document.getElementById("btnBuildDelete").addEventListener("click", deleteSelectedBuildMove);
 document.getElementById("btnBuildNext").addEventListener("click", stepBuildNext);
 document.getElementById("btnBuildFlip").addEventListener("click", () => buildBoard.flip());
+
+evalToggleBtn?.addEventListener("click", toggleLiveEvalBar);
+document.getElementById("buildEngineDepthBtn")?.addEventListener("click", () => openSettingsSheet({ openAdvanced: true }));
+document.getElementById("gamesEngineDepthBtn")?.addEventListener("click", () => openSettingsSheet({ openAdvanced: true }));
+document.getElementById("buildPlayBestBtn")?.addEventListener("click", () => {
+  if (!latestBuildBestMove) return;
+  handleBuildMove(latestBuildBestMove.from, latestBuildBestMove.to, latestBuildBestMove.promotion);
+});
 
 chipExplain.addEventListener("click", openExplainSheet);
 chipTags.addEventListener("click", openTagsSheet);
@@ -1485,13 +2294,13 @@ document.getElementById("btnPcTrainHere")?.addEventListener("click", () => {
   switchTab("train", { fromNodeId: state.selectedNodeId });
 });
 
-document.getElementById("topSettingsBtn").addEventListener("click", openSettingsSheet);
-document.getElementById("railSettingsBtn").addEventListener("click", openSettingsSheet);
+document.getElementById("topSettingsBtn").addEventListener("click", () => openSettingsSheet());
+document.getElementById("railSettingsBtn").addEventListener("click", () => openSettingsSheet());
 document.getElementById("topSearchBtn").addEventListener("click", openSearchSheet);
 document.getElementById("railSearchBtn").addEventListener("click", openSearchSheet);
 document.getElementById("topAlertsBtn").addEventListener("click", openAlertsSheet);
 document.getElementById("railAlertsBtn").addEventListener("click", openAlertsSheet);
-syncPill.addEventListener("click", openSettingsSheet);
+syncPill.addEventListener("click", () => openSettingsSheet({ openAdvanced: true }));
 
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && sheetBackdrop.classList.contains("is-open")) {
@@ -1523,6 +2332,12 @@ document.addEventListener("keydown", e => {
   if (e.key === "/") {
     e.preventDefault();
     openSearchSheet();
+    return;
+  }
+
+  if (e.key === "v" || e.key === "V") {
+    e.preventDefault();
+    toggleLiveEvalBar();
     return;
   }
 
@@ -1628,7 +2443,8 @@ async function boot() {
     gamesCtrl.refresh();
     meCtrl.refresh();
     refreshBadges();
-    setSyncState(navigator.onLine === false ? "offline" : "ok", navigator.onLine === false ? "Offline" : "Synced");
+    syncActiveBoardEval();
+    refreshIdleSyncBadge();
   } catch (err) {
     console.error("Workspace load error:", err);
     setSyncState("offline", "Offline");

@@ -72,7 +72,8 @@ export function createTrainController(ctx) {
     interactive: true,
     coords: true,
     canInteract: () => !tState.busy && !tState.finished && Boolean(tState.currentItem),
-    onMove: (from, to, promotion) => handleBoardMove(from, to, promotion)
+    onMove: (from, to, promotion) => handleBoardMove(from, to, promotion),
+    onFlip: () => ctx.onBoardPositionChanged?.()
   });
 
   function clearOpponentTimer() {
@@ -456,6 +457,7 @@ export function createTrainController(ctx) {
       progBarEl.style.width = "0%";
       setBanner("info", "No training items in this lane yet. Add moves on Build to start!");
       renderPcQueue();
+      ctx.onBoardPositionChanged?.();
       return;
     }
 
@@ -464,6 +466,7 @@ export function createTrainController(ctx) {
     else if (card.kind === "repair") loadRepairCard(card);
 
     renderPcQueue();
+    ctx.onBoardPositionChanged?.();
   }
 
   function completeCurrentCard() {
@@ -476,6 +479,7 @@ export function createTrainController(ctx) {
     ctx.refreshBadges();
     renderHeatmap();
     gradeRowEl.hidden = false;
+    ctx.onBoardPositionChanged?.();
 
     const cleanRun = tState.mistakesInCard === 0;
     setBanner(
@@ -797,6 +801,12 @@ export function createTrainController(ctx) {
     setMode,
     startFromNode,
     startPositionById,
+    isCardFinished() {
+      return Boolean(tState.finished);
+    },
+    currentFen() {
+      return board.game?.fen?.() || "";
+    },
     activate() {
       renderHeatmap();
       if (!tState.currentItem) {

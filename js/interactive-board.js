@@ -17,6 +17,9 @@ export class InteractiveBoard {
     this.drag = null;
     this.game = null;
     this.promoOverlay = null;
+    this.arrowSvg = null;
+    this.arrows = [];
+    this.lastFen = "";
     this.squares = {};
 
     this.el.classList.add("mc-board");
@@ -61,9 +64,18 @@ export class InteractiveBoard {
       this.squares[sq] = cell;
     }
 
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "mc-board-arrows");
+    svg.setAttribute("viewBox", "0 0 8 8");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("aria-hidden", "true");
+    this.el.appendChild(svg);
+    this.arrowSvg = svg;
+
     if (this.game) {
-      this.render(this.game, this.lastMove);
+      this.render(this.game, this.lastMove, true);
     }
+    this.paintArrows();
   }
 
   setOrientation(side) {
@@ -71,6 +83,7 @@ export class InteractiveBoard {
     if (this.orientation === clean) return;
     this.orientation = clean;
     this.buildGrid();
+    this.options.onFlip?.(this.orientation);
   }
 
   flip() {
@@ -80,15 +93,96 @@ export class InteractiveBoard {
 
   refreshPieceAssets() {
     if (this.game) {
-      this.render(this.game, this.lastMove);
+      this.render(this.game, this.lastMove, true);
     }
   }
 
-  render(game, lastMove = this.lastMove) {
+  squareCoords(sq) {
+    if (!sq || sq.length < 2) return null;
+    const f = FILES.indexOf(sq[0]);
+    const r = Number.parseInt(sq[1], 10);
+    if (f < 0 || f > 7 || !Number.isFinite(r) || r < 1 || r > 8) return null;
+    const col = this.orientation === "w" ? f : 7 - f;
+    const row = this.orientation === "w" ? 8 - r : r - 1;
+    return { x: col + 0.5, y: row + 0.5 };
+  }
+
+  setArrows(arrows = []) {
+    this.arrows = Array.isArray(arrows) ? arrows : [];
+    this.paintArrows();
+  }
+
+  paintArrows() {
+    if (!this.arrowSvg) return;
+    this.arrowSvg.innerHTML = "";
+    if (!this.arrows.length) return;
+
+    const ns = "http://www.w3.org/2000/svg";
+    this.arrows.forEach((arrow, index) => {
+      const p1 = this.squareCoords(arrow.from);
+      const p2 = this.squareCoords(arrow.to);
+      if (!p1 || !p2 || (p1.x === p2.x && p1.y === p2.y)) return;
+
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.2) return;
+
+      const ux = dx / len;
+      const uy = dy / len;
+      const px = -uy;
+      const py = ux;
+
+      const isPrimary = index === 0;
+      const headLen = isPrimary ? 0.38 : 0.31;
+      const headHalf = isPrimary ? 0.22 : 0.17;
+      const strokeW = isPrimary ? 0.155 : 0.11;
+      const color = arrow.color || (isPrimary ? "rgba(52, 199, 138, 0.86)" : "rgba(88, 185, 240, 0.52)");
+
+      const startX = p1.x + ux * 0.14;
+      const startY = p1.y + uy * 0.14;
+      const tipX = p2.x - ux * 0.06;
+      const tipY = p2.y - uy * 0.06;
+      const baseX = tipX - ux * headLen;
+      const baseY = tipY - uy * headLen;
+
+      const g = document.createElementNS(ns, "g");
+
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", startX.toFixed(3));
+      line.setAttribute("y1", startY.toFixed(3));
+      line.setAttribute("x2", baseX.toFixed(3));
+      line.setAttribute("y2", baseY.toFixed(3));
+      line.setAttribute("stroke", color);
+      line.setAttribute("stroke-width", String(strokeW));
+      line.setAttribute("stroke-linecap", "round");
+      g.appendChild(line);
+
+      const poly = document.createElementNS(ns, "polygon");
+      const pts = [
+        `${tipX.toFixed(3)},${tipY.toFixed(3)}`,
+        `${(baseX + px * headHalf).toFixed(3)},${(baseY + py * headHalf).toFixed(3)}`,
+        `${(baseX - px * headHalf).toFixed(3)},${(baseY - py * headHalf).toFixed(3)}`
+      ].join(" ");
+      poly.setAttribute("points", pts);
+      poly.setAttribute("fill", color);
+      g.appendChild(poly);
+
+      this.arrowSvg.appendChild(g);
+    });
+  }
+
+  render(game, lastMove = this.lastMove, preserveArrows = false) {
     this.closePromotion();
     this.game = game;
     this.lastMove = lastMove || null;
     if (!game) return;
+    const nextFen = typeof game.fen === "function" ? game.fen() : "";
+    if (!preserveArrows && nextFen !== this.lastFen) {
+      this.arrows = [];
+      this.paintArrows();
+    }
+    this.lastFen = nextFen;
 
     const matrix = game.board();
     for (let r = 0; r < 8; r += 1) {

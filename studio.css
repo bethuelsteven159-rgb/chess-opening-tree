@@ -327,14 +327,32 @@ button:disabled {
   display: contents;
 }
 
+.mc-board-stage {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 7px;
+  margin: 0 auto;
+  flex: none;
+  order: 1;
+}
+
 .mc-board-frame {
   --board-size: min(calc(100vw - 20px), calc(100dvh - 290px));
   width: var(--board-size);
   height: var(--board-size);
-  margin: 0 auto;
   position: relative;
   flex: none;
-  order: 1;
+}
+
+.mc-board-stage.has-eval .mc-board-frame {
+  --board-size: min(calc(100vw - 49px), calc(100dvh - 332px));
+}
+
+@media (max-width: 959px) {
+  #viewGames .mc-board-stage.has-eval .mc-board-frame {
+    --board-size: min(calc(100vw - 49px), calc(100dvh - 392px));
+  }
 }
 
 .mc-side-col {
@@ -344,6 +362,12 @@ button:disabled {
   flex-direction: column;
   gap: 7px;
   order: 2;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.mc-side-col::-webkit-scrollbar {
+  display: none;
 }
 
 /* ---------- Interactive Chess Board ---------- */
@@ -1388,9 +1412,18 @@ button:disabled {
     flex: none;
   }
 
+  .mc-board-stage {
+    order: 0;
+    gap: 10px;
+  }
+
   .mc-board-frame {
     --board-size: min(calc(100dvh - 168px), 540px);
     order: 0;
+  }
+
+  .mc-board-stage.has-eval .mc-board-frame {
+    --board-size: min(calc(100dvh - 168px), 530px);
   }
 
   .mc-transport {
@@ -1420,6 +1453,308 @@ button:disabled {
   .mc-toast-host {
     top: 68px;
   }
+}
+
+/* ---------- Stockfish 18 Eval Bar & Engine Controls ---------- */
+.mc-eval-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mc-eval-pill:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.mc-eval-pill.is-live {
+  background: var(--good-soft);
+  color: var(--good);
+  border-color: rgba(52, 199, 138, 0.35);
+}
+
+.mc-eval-pill.is-cached {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mc-eval-bolt {
+  font-size: 12px;
+  line-height: 1;
+}
+
+@media (max-width: 390px) {
+  .mc-eval-pill:not(.is-live):not(.is-cached) #evalToggleText {
+    display: none;
+  }
+}
+
+.mc-eval-bar {
+  width: 22px;
+  border-radius: 9px;
+  background: #1b2230;
+  box-shadow: var(--shadow-board);
+  position: relative;
+  overflow: hidden;
+  flex: none;
+  user-select: none;
+}
+
+@media (min-width: 960px) {
+  .mc-eval-bar {
+    width: 26px;
+    border-radius: 10px;
+  }
+}
+
+.mc-eval-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  background: #f2efe7;
+  transition: height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mc-eval-bar.is-flipped .mc-eval-fill {
+  bottom: auto;
+  top: 0;
+}
+
+.mc-eval-mid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+  background: rgba(234, 179, 84, 0.65);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.mc-eval-score {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 5px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: #171d28;
+  z-index: 3;
+  pointer-events: none;
+}
+
+@media (min-width: 960px) {
+  .mc-eval-score {
+    font-size: 9.5px;
+    bottom: 7px;
+  }
+}
+
+.mc-eval-score.is-top {
+  bottom: auto;
+  top: 5px;
+}
+
+@media (min-width: 960px) {
+  .mc-eval-score.is-top {
+    top: 7px;
+  }
+}
+
+.mc-eval-score.is-dark-bg {
+  color: #eef2f7;
+}
+
+.mc-board-arrows {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.mc-engine-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-height: 34px;
+  flex: none;
+}
+
+.mc-engine-score {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f2efe7;
+  color: #161c26;
+  flex: none;
+}
+
+.mc-engine-score.is-black {
+  background: #232c3d;
+  color: #eef2f7;
+}
+
+.mc-engine-depth {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  flex: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.mc-engine-depth:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.mc-engine-depth.is-thinking {
+  color: var(--good);
+}
+
+.mc-engine-depth.is-cached {
+  color: var(--accent);
+}
+
+.mc-engine-pv {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.mc-engine-play {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+}
+
+.mc-engine-play:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Game Accuracy Strip & Interactive Eval Curve */
+.mc-acc-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  flex: none;
+}
+
+.mc-acc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.mc-acc-graph {
+  width: 100%;
+  height: 36px;
+  border-radius: 6px;
+  background: #1a2130;
+  cursor: pointer;
+  display: block;
+}
+
+.mc-mv-btn.is-cls-best::after,
+.mc-mv-btn.is-cls-inaccuracy::after,
+.mc-mv-btn.is-cls-mistake::after,
+.mc-mv-btn.is-cls-blunder::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 25%;
+  right: 25%;
+  height: 2px;
+  border-radius: 2px;
+}
+
+.mc-mv-btn.is-cls-best::after { background: var(--good); }
+.mc-mv-btn.is-cls-inaccuracy::after { background: var(--info); }
+.mc-mv-btn.is-cls-mistake::after { background: var(--accent); }
+.mc-mv-btn.is-cls-blunder::after { background: var(--danger); }
+
+/* Advanced Settings Panel inside Settings Sheet */
+.mc-adv-card {
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.mc-adv-toggle {
+  width: 100%;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.mc-adv-toggle:hover {
+  background: var(--surface-3);
+}
+
+.mc-adv-body {
+  display: none;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mc-adv-card.is-open .mc-adv-body {
+  display: flex;
+}
+
+.mc-sync-pill.is-manual .mc-sync-dot {
+  background: var(--info);
 }
 
 /* ---------- Auth Page ---------- */

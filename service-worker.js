@@ -1,4 +1,5 @@
-const CACHE_NAME = "movecraft-v15";
+const CACHE_NAME = "movecraft-v16";
+const ENGINE_CACHE_NAME = "movecraft-stockfish-v18";
 
 const PIECE_ASSETS = [
   "assets/pieces/classic/wK.svg",
@@ -43,6 +44,8 @@ const APP_ASSETS = [
   "js/board-appearance.js",
   "js/sound.js",
   "js/interactive-board.js",
+  "js/engine.js",
+  "js/offline-sync.js",
   "js/review-utils.js",
   "js/chess-brain-utils.js",
   "js/notification-utils.js",
@@ -62,10 +65,11 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
+  const keep = new Set([CACHE_NAME, ENGINE_CACHE_NAME]);
   event.waitUntil(
     caches
       .keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys.filter(key => !keep.has(key)).map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
@@ -74,6 +78,23 @@ self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+
+  // Cache-first & persistent storage for Stockfish WASM so it downloads at most once and runs 100% offline.
+  if (url.pathname.includes("/vendor/stockfish/")) {
+    event.respondWith(
+      caches.match(event.request).then(cached => {
+        if (cached) return cached;
+        return fetch(event.request).then(response => {
+          if (response.ok) {
+            const clone = response.clone();
+            caches.open(ENGINE_CACHE_NAME).then(cache => cache.put(event.request, clone)).catch(() => {});
+          }
+          return response;
+        });
+      })
+    );
+    return;
+  }
 
   // Network-first for HTML/JS/CSS so updates arrive immediately while offline still works seamlessly.
   const isCodeOrDoc =

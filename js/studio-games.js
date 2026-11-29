@@ -9,6 +9,12 @@ import {
   tagsFromCommaText,
   tagsToCommaText
 } from "./chess-brain-utils.js";
+import {
+  encodeAnnotationEngineTag,
+  evalToWhitePercent,
+  formatEvalScore,
+  getStoredGameReport
+} from "./engine.js";
 
 export function createGamesController(ctx) {
   const boardEl = document.getElementById("gamesBoard");
@@ -16,8 +22,11 @@ export function createGamesController(ctx) {
   const segPositionsBtn = document.getElementById("segPositionsMode");
   const gamesSubPane = document.getElementById("gamesSubPane");
   const positionsSubPane = document.getElementById("positionsSubPane");
+  const accPanelEl = document.getElementById("gameAccuracyPanel");
   const stripEl = document.getElementById("gameMoveStrip");
   const quickNoteIn = document.getElementById("gameQuickNote");
+  const chipAnalyze = document.getElementById("chipGameAnalyze");
+  const chipAnalyzeLabel = document.getElementById("chipGameAnalyzeLabel");
   const chipMistake = document.getElementById("chipGameMistake");
   const chipCritical = document.getElementById("chipGameCritical");
   const chipAddTree = document.getElementById("chipGameAddTree");
@@ -33,12 +42,14 @@ export function createGamesController(ctx) {
     gameId: null,
     ply: 0,
     exploring: false,
+    analyzing: false,
     positionId: null
   };
 
   const board = new InteractiveBoard(boardEl, {
     interactive: true,
     coords: true,
+    onFlip: () => ctx.onBoardPositionChanged?.(),
     onMove: (from, to, promotion) => {
       // Allow free sideline exploration right on the replay board!
       const m = board.game?.move({ from, to, promotion });
@@ -49,6 +60,7 @@ export function createGamesController(ctx) {
       if (gState.subMode === "games") {
         matchInfoEl.textContent = `Exploring sideline (${m.san}) — tap any game move to snap back.`;
       }
+      ctx.onBoardPositionChanged?.();
     }
   });
 
@@ -119,15 +131,73 @@ export function createGamesController(ctx) {
     board.render(chess, null);
   }
 
+  function renderAccuracyPanel(gameRow, anns, report) {
+    if (!accPanelEl) return;
+    if (!report || !anns.length) {
+      accPanelEl.hidden = true;
+      accPanelEl.innerHTML = "";
+      return;
+    }
+
+    accPanelEl.hidden = false;
+    const total = anns.length;
+    const width = 240;
+    const height = 36;
+    const pts = [`0,${(height / 2).toFixed(1)}`];
+
+    anns.forEach((a, idx) => {
+      const plyInfo = report.plies?.[a.ply];
+      const whitePct = plyInfo
+        ? evalToWhitePercent({
+            cp: plyInfo.cpAfter,
+            mate: plyInfo.mateAfter,
+            terminal: plyInfo.terminal,
+            winner: plyInfo.winner
+          })
+        : 50;
+      const x = ((idx + 1) / total) * width;
+      const y = height - (whitePct / 100) * height;
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    });
+
+    const areaPoints = `0,${height} ${pts.join(" ")} ${width},${height}`;
+    const cursorX = total > 0 ? ((gState.ply / total) * width).toFixed(1) : "0";
+
+    accPanelEl.innerHTML = `
+      <div class="mc-acc-head">
+        <span>&#9812; White <b>${report.white_accuracy}%</b></span>
+        <span style="color:var(--muted);font-family:var(--font-mono);font-size:10.5px">SF18 d${report.depth || 18}</span>
+        <span>&#9818; Black <b>${report.black_accuracy}%</b></span>
+      </div>
+      <svg class="mc-acc-graph" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-label="Evaluation curve — click to jump">
+        <polygon points="${areaPoints}" fill="#f0ede5"></polygon>
+        <line x1="0" y1="${height / 2}" x2="${width}" y2="${height / 2}" stroke="rgba(234,179,84,0.6)" stroke-width="1"></line>
+        <polyline points="${pts.join(" ")}" fill="none" stroke="#eab354" stroke-width="1.2"></polyline>
+        <line x1="${cursorX}" y1="0" x2="${cursorX}" y2="${height}" stroke="#34c78a" stroke-width="2"></line>
+      </svg>
+    `;
+
+    const svgEl = accPanelEl.querySelector(".mc-acc-graph");
+    svgEl?.addEventListener("click", ev => {
+      const rect = svgEl.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      gState.ply = Math.round(ratio * total);
+      playSound("move");
+      render();
+    });
+  }
+
   function renderGamesMode() {
     const gameRow = currentGame();
     segGamesBtn.textContent = `Games (${ctx.state.games.length})`;
     segPositionsBtn.textContent = `Positions (${ctx.state.positions.length})`;
 
     if (!gameRow) {
+      if (accPanelEl) accPanelEl.hidden = true;
       stripEl.innerHTML = `<span class="mc-strip-empty">No games yet — tap + PGN to import one.</span>`;
       quickNoteIn.value = "";
       quickNoteIn.disabled = true;
+      if (chipAnalyze) chipAnalyze.disabled = true;
       chipMistake.disabled = true;
       chipCritical.disabled = true;
       chipAddTree.disabled = true;
@@ -142,6 +212,17 @@ export function createGamesController(ctx) {
     gState.ply = Math.max(0, Math.min(gState.ply, anns.length));
     syncBoardToGame();
 
+    const report = getStoredGameReport(gameRow.id, anns);
+    renderAccuracyPanel(gameRow, anns, report);
+
+    if (chipAnalyze) {
+      chipAnalyze.disabled = anns.length === 0;
+      chipAnalyze.classList.toggle("is-on", Boolean(gState.analyzing || report));
+      if (!gState.analyzing && chipAnalyzeLabel) {
+        chipAnalyzeLabel.textContent = report ? `Eval d${report.depth} ✓` : "Full Eval";
+      }
+    }
+
     stripEl.innerHTML = "";
     if (!anns.length) {
       stripEl.innerHTML = `<span class="mc-strip-empty">No moves in this PGN.</span>`;
@@ -153,10 +234,18 @@ export function createGamesController(ctx) {
           num.textContent = `${Math.floor(idx / 2) + 1}.`;
           stripEl.appendChild(num);
         }
+        const plyReport = report?.plies?.[a.ply];
+        const cls = plyReport?.classification || "";
+        const clsClass = ["best", "inaccuracy", "mistake", "blunder"].includes(cls) ? ` is-cls-${cls}` : "";
+        const clsGlyph =
+          cls === "blunder" ? "??"
+            : cls === "mistake" || a.mistake_flag ? "?"
+              : cls === "inaccuracy" ? "?!"
+                : "";
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = `mc-mv-btn${a.ply === gState.ply ? " is-current" : ""}`;
-        const suffix = `${a.mistake_flag ? "?" : ""}${a.is_critical ? "!" : ""}`;
+        btn.className = `mc-mv-btn${a.ply === gState.ply ? " is-current" : ""}${clsClass}`;
+        const suffix = `${clsGlyph}${a.is_critical ? "!" : ""}`;
         btn.textContent = `${a.san}${suffix}`;
         if (a.human_comment_after || a.human_comment_before) {
           const dot = document.createElement("i");
@@ -189,20 +278,31 @@ export function createGamesController(ctx) {
     chipMistake.classList.toggle("is-on", Boolean(ann?.mistake_flag));
     chipCritical.classList.toggle("is-on", Boolean(ann?.is_critical));
 
+    const curPlyEval = ann && report?.plies?.[ann.ply];
     const matchNode = anns.length ? findDeepestOpeningMatch(ctx.state.nodes, anns, gState.ply || anns.length) : null;
-    if (matchNode) {
+    if (curPlyEval && ["inaccuracy", "mistake", "blunder"].includes(curPlyEval.classification) && curPlyEval.bestSan) {
+      const label = curPlyEval.classification.charAt(0).toUpperCase() + curPlyEval.classification.slice(1);
+      const evalTxt = formatEvalScore({ cp: curPlyEval.cpAfter, mate: curPlyEval.mateAfter });
+      matchInfoEl.textContent = `${label} (${evalTxt}) • Engine best was ${curPlyEval.bestSan}`;
+    } else if (matchNode) {
       matchInfoEl.textContent = `In repertoire through ${matchNode.move}${matchNode.title ? ` (${matchNode.title})` : ""}`;
     } else {
       matchInfoEl.textContent = `${gameTitle(gameRow)}${gameSubtitle(gameRow) ? ` • ${gameSubtitle(gameRow)}` : ""}`;
     }
 
     if (pcGameListEl) {
-      pcGameListEl.innerHTML = ctx.state.games.map(g => `
-        <button type="button" class="mc-tree-node${g.id === gameRow.id ? " is-current" : ""}" data-game-id="${ctx.escapeHtml(g.id)}">
-          <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.escapeHtml(gameTitle(g))}</span>
-          <span class="mc-tree-badges" style="color:var(--muted)">${ctx.escapeHtml(g.result || "")}</span>
-        </button>
-      `).join("");
+      pcGameListEl.innerHTML = ctx.state.games.map(g => {
+        const gRep = getStoredGameReport(g.id, currentAnnotations(g.id));
+        const accTag = gRep
+          ? `${g.user_color === "black" ? gRep.black_accuracy : gRep.white_accuracy}%`
+          : (g.result || "");
+        return `
+          <button type="button" class="mc-tree-node${g.id === gameRow.id ? " is-current" : ""}" data-game-id="${ctx.escapeHtml(g.id)}">
+            <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.escapeHtml(gameTitle(g))}</span>
+            <span class="mc-tree-badges" style="color:var(--muted)">${ctx.escapeHtml(accTag)}</span>
+          </button>
+        `;
+      }).join("");
       pcGameListEl.querySelectorAll("[data-game-id]").forEach(btn => {
         btn.addEventListener("click", () => {
           gState.gameId = btn.dataset.gameId;
@@ -257,6 +357,7 @@ export function createGamesController(ctx) {
     if (isGames) renderGamesMode();
     else renderPositionsMode();
     ctx.updateContextTitle();
+    ctx.onBoardPositionChanged?.();
   }
 
   async function saveAnnotationPatch(patch) {
@@ -667,6 +768,84 @@ export function createGamesController(ctx) {
     }
   });
 
+  async function runFullGameEval() {
+    if (gState.analyzing) {
+      ctx.engine?.cancelBatch();
+      gState.analyzing = false;
+      render();
+      ctx.toast("Stopped game evaluation");
+      return;
+    }
+
+    const gameRow = currentGame();
+    if (!gameRow || !ctx.engine) return;
+    const anns = currentAnnotations(gameRow.id);
+    if (!anns.length) return;
+
+    gState.analyzing = true;
+    chipAnalyze?.classList.add("is-on");
+
+    try {
+      const report = await ctx.engine.analyzeGameAnnotations(
+        gameRow,
+        anns,
+        {},
+        ({ ply, total, depth }) => {
+          if (chipAnalyzeLabel) {
+            chipAnalyzeLabel.textContent = `${ply}/${total} (d${depth}) · Stop`;
+          }
+        }
+      );
+
+      gState.analyzing = false;
+      if (!report) {
+        render();
+        return;
+      }
+
+      // Stamp compact SF:... tags onto annotations so cloud & offline sync both carry PC accuracy!
+      let changedCount = 0;
+      for (const a of anns) {
+        const plyInfo = report.plies?.[a.ply];
+        if (!plyInfo) continue;
+        const curText = String(a.evaluation_human || "").trim();
+        if (!curText || curText.startsWith("SF:")) {
+          const nextTag = encodeAnnotationEngineTag(plyInfo);
+          const autoMistake = plyInfo.classification === "blunder" ? true : a.mistake_flag;
+          if (curText !== nextTag || autoMistake !== a.mistake_flag) {
+            const idx = ctx.state.annotations.findIndex(x => x.id === a.id);
+            if (idx >= 0) {
+              ctx.state.annotations[idx] = window.OpeningDB.normalizeGameAnnotation({
+                ...ctx.state.annotations[idx],
+                evaluation_human: nextTag,
+                mistake_flag: autoMistake,
+                updated_at: new Date().toISOString()
+              });
+              changedCount += 1;
+            }
+          }
+        }
+      }
+
+      if (changedCount > 0) {
+        ctx.saveCollection("Game evals", () =>
+          window.OpeningDB.saveAllGameAnnotations(ctx.state.annotations, { allowEmpty: true })
+        );
+      }
+
+      render();
+      ctx.toast(
+        `&#9889; Game analyzed (d${report.depth}): White <b>${report.white_accuracy}%</b> · Black <b>${report.black_accuracy}%</b>`
+      );
+    } catch (err) {
+      gState.analyzing = false;
+      render();
+      ctx.toast(ctx.escapeHtml(err?.message || "Engine analysis could not finish."));
+    }
+  }
+
+  chipAnalyze?.addEventListener("click", runFullGameEval);
+
   chipMistake.addEventListener("click", () => {
     const ann = currentAnnotation();
     if (!ann) return;
@@ -719,6 +898,28 @@ export function createGamesController(ctx) {
 
   return {
     board,
+    currentFen() {
+      return board.game?.fen?.() || "";
+    },
+    currentPlySavedEval() {
+      if (gState.subMode !== "games" || gState.exploring || !gState.ply) return null;
+      const g = currentGame();
+      if (!g) return null;
+      const report = getStoredGameReport(g.id, currentAnnotations(g.id));
+      const p = report?.plies?.[gState.ply];
+      if (!p) return null;
+      return {
+        cp: p.cpAfter,
+        mate: p.mateAfter,
+        terminal: p.terminal || null,
+        winner: p.winner || null,
+        depth: p.depth || report.depth || 18,
+        bestSan: "",
+        pvSan: [],
+        cached: true,
+        source: report.source_device || "PC"
+      };
+    },
     setSubMode(mode, id = null) {
       gState.subMode = mode === "positions" ? "positions" : "games";
       if (id && gState.subMode === "positions") gState.positionId = id;

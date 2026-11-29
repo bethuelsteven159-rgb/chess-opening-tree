@@ -1,7 +1,46 @@
 import { supabase } from "../config/supabase.js";
 
-const { data, error } = await supabase.auth.getSession();
-export const workspaceUser = error ? null : data?.session?.user || null;
+const CACHED_AUTH_USER_KEY = "gm_cached_auth_user_v1";
+const OFFLINE_LOCAL_USER_KEY = "gm_offline_local_user_v1";
+
+function readStoredUser(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed.id === "string" && parsed.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearOfflineWorkspaceSession() {
+  localStorage.removeItem(CACHED_AUTH_USER_KEY);
+  localStorage.removeItem(OFFLINE_LOCAL_USER_KEY);
+}
+
+const isBrowserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+let liveUser = null;
+try {
+  const { data, error } = await supabase.auth.getSession();
+  liveUser = error ? null : data?.session?.user || null;
+} catch {
+  liveUser = null;
+}
+
+if (liveUser?.id) {
+  localStorage.setItem(
+    CACHED_AUTH_USER_KEY,
+    JSON.stringify({ id: liveUser.id, email: liveUser.email || "" })
+  );
+  localStorage.removeItem(OFFLINE_LOCAL_USER_KEY);
+}
+
+const offlineFallbackUser = !liveUser
+  ? ((isBrowserOffline && readStoredUser(CACHED_AUTH_USER_KEY)) || readStoredUser(OFFLINE_LOCAL_USER_KEY))
+  : null;
+
+export const workspaceUser = liveUser || offlineFallbackUser || null;
 let activeUserId = workspaceUser?.id || null;
 
 export function requireWorkspaceUserId() {
@@ -37,7 +76,19 @@ export const workspaceStorage = {
 };
 
 supabase.auth.onAuthStateChange((_event, session) => {
-  activeUserId = session?.user?.id || null;
+  const nextUserId = session?.user?.id || null;
+  if (nextUserId) {
+    localStorage.setItem(
+      CACHED_AUTH_USER_KEY,
+      JSON.stringify({ id: session.user.id, email: session.user.email || "" })
+    );
+  } else {
+    const offlineNow = typeof navigator !== "undefined" && navigator.onLine === false;
+    if ((offlineNow && readStoredUser(CACHED_AUTH_USER_KEY)) || readStoredUser(OFFLINE_LOCAL_USER_KEY)) {
+      return;
+    }
+  }
+  activeUserId = nextUserId;
   if (activeUserId !== (workspaceUser?.id || null)) {
     window.location.replace("./login.html");
   }
