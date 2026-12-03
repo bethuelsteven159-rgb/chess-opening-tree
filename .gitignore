@@ -1,0 +1,13 @@
+# Local Python research lab & heavy native binaries
+lab/.venv/
+lab/engines/
+lab/data/
+lab/archive/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.log
